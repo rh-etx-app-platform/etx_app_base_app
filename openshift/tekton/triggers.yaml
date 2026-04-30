@@ -1,0 +1,91 @@
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: parasol-gitlab-push-binding
+  namespace: parasol-lab
+spec:
+  params:
+    - name: repo-url
+      value: $(body.project.git_http_url)
+    - name: revision
+      value: $(body.checkout_sha)
+    - name: image-tag
+      value: $(body.checkout_sha)
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: parasol-ci-to-gitops-template
+  namespace: parasol-lab
+spec:
+  params:
+    - name: repo-url
+    - name: revision
+    - name: image-tag
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata:
+        generateName: parasol-ci-to-gitops-
+      spec:
+        serviceAccountName: parasol-pipeline
+        pipelineRef:
+          name: parasol-ci-to-gitops
+        params:
+          - name: repo-url
+            value: $(tt.params.repo-url)
+          - name: revision
+            value: $(tt.params.revision)
+          - name: image-tag
+            value: $(tt.params.image-tag)
+        workspaces:
+          - name: source
+            volumeClaimTemplate:
+              spec:
+                accessModes:
+                  - ReadWriteOnce
+                resources:
+                  requests:
+                    storage: 2Gi
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: parasol-gitlab-listener
+  namespace: parasol-lab
+spec:
+  serviceAccountName: parasol-pipeline
+  triggers:
+    - name: on-dev-push
+      interceptors:
+        - ref:
+            name: gitlab
+          params:
+            - name: secretRef
+              value:
+                secretName: gitlab-webhook-secret
+                secretKey: secretToken
+            - name: eventTypes
+              value:
+                - Push Hook
+        - ref:
+            name: cel
+          params:
+            - name: filter
+              value: body.ref == 'refs/heads/dev'
+      bindings:
+        - ref: parasol-gitlab-push-binding
+      template:
+        ref: parasol-ci-to-gitops-template
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: parasol-gitlab-listener
+  namespace: parasol-lab
+spec:
+  to:
+    kind: Service
+    name: el-parasol-gitlab-listener
+  port:
+    targetPort: http-listener

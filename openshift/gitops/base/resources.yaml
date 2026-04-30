@@ -1,0 +1,571 @@
+apiVersion: project.openshift.io/v1
+kind: Project
+metadata:
+  name: parasol-lab
+  labels:
+    app.kubernetes.io/name: parasol-lab
+    app.kubernetes.io/part-of: parasol-lab
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: postgresql
+  namespace: parasol-lab
+spec:
+  lookupPolicy:
+    local: false
+  tags:
+    - name: "15"
+      from:
+        kind: DockerImage
+        name: registry.redhat.io/rhel9/postgresql-15:latest
+      importPolicy:
+        importMode: Legacy
+      referencePolicy:
+        type: Source
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: parasol-db
+  namespace: parasol-lab
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: parasol-db
+  namespace: parasol-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: parasol-db
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: parasol-db
+    spec:
+      containers:
+        - name: postgresql
+          image: image-registry.openshift-image-registry.svc:5000/parasol-lab/postgresql:15
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5432
+              name: postgresql
+          envFrom:
+            - secretRef:
+                name: parasol-db
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/pgsql/data
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -U "$POSTGRESQL_USER" -d "$POSTGRESQL_DATABASE"
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 5432
+            initialDelaySeconds: 30
+            periodSeconds: 10
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: parasol-db
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: parasol-db
+  namespace: parasol-lab
+spec:
+  selector:
+    app.kubernetes.io/name: parasol-db
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaNodePool
+metadata:
+  name: dual-role
+  namespace: parasol-lab
+  labels:
+    strimzi.io/cluster: parasol-kafka
+spec:
+  replicas: 1
+  roles:
+    - controller
+    - broker
+  storage:
+    type: ephemeral
+  resources:
+    requests:
+      memory: 1Gi
+      cpu: "250m"
+    limits:
+      memory: 2Gi
+      cpu: "1"
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: Kafka
+metadata:
+  name: parasol-kafka
+  namespace: parasol-lab
+  annotations:
+    strimzi.io/node-pools: enabled
+    strimzi.io/kraft: enabled
+spec:
+  kafka:
+    version: 4.1.0
+    metadataVersion: 4.1-IV1
+    listeners:
+      - name: plain
+        port: 9092
+        type: internal
+        tls: false
+    config:
+      auto.create.topics.enable: true
+      offsets.topic.replication.factor: 1
+      transaction.state.log.replication.factor: 1
+      transaction.state.log.min.isr: 1
+      default.replication.factor: 1
+      min.insync.replicas: 1
+    template:
+      pod:
+        metadata:
+          labels:
+            app.kubernetes.io/name: parasol-kafka
+  entityOperator:
+    topicOperator: {}
+    userOperator: {}
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: intake
+  namespace: parasol-lab
+  labels:
+    strimzi.io/cluster: parasol-kafka
+spec:
+  partitions: 1
+  replicas: 1
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: parasol-app
+  namespace: parasol-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: parasol-app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: parasol-app
+    spec:
+      containers:
+        - name: parasol-app
+          image: image-registry.openshift-image-registry.svc:5000/parasol-lab/parasol-app:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            - name: POSTGRESQL_HOST
+              value: parasol-db
+            - name: POSTGRESQL_USER
+              valueFrom:
+                secretKeyRef:
+                  name: parasol-db
+                  key: POSTGRESQL_USER
+            - name: POSTGRESQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: parasol-db
+                  key: POSTGRESQL_PASSWORD
+            - name: POSTGRESQL_DATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: parasol-db
+                  key: POSTGRESQL_DATABASE
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: parasol-kafka-kafka-bootstrap:9092
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: PLAINTEXT
+          readinessProbe:
+            httpGet:
+              path: /q/health/ready
+              port: 8080
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /q/health/live
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: parasol-app
+  namespace: parasol-lab
+spec:
+  selector:
+    app.kubernetes.io/name: parasol-app
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: parasol-app
+  namespace: parasol-lab
+spec:
+  to:
+    kind: Service
+    name: parasol-app
+  port:
+    targetPort: http
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: parasol-pipeline
+  namespace: parasol-lab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: parasol-pipeline-eventlistener-cluster
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tekton-triggers-eventlistener-clusterroles
+subjects:
+  - kind: ServiceAccount
+    name: parasol-pipeline
+    namespace: parasol-lab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: parasol-pipeline-edit
+  namespace: parasol-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: edit
+subjects:
+  - kind: ServiceAccount
+    name: parasol-pipeline
+    namespace: parasol-lab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: parasol-pipeline-image-builder
+  namespace: parasol-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:image-builder
+subjects:
+  - kind: ServiceAccount
+    name: parasol-pipeline
+    namespace: parasol-lab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: parasol-pipeline-privileged
+  namespace: parasol-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:privileged
+subjects:
+  - kind: ServiceAccount
+    name: parasol-pipeline
+    namespace: parasol-lab
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: clone-source
+  namespace: parasol-lab
+spec:
+  params:
+    - name: repo-url
+      type: string
+    - name: revision
+      type: string
+  workspaces:
+    - name: source
+  steps:
+    - name: clone
+      image: registry.redhat.io/ubi9/ubi:latest
+      script: |
+        set -euo pipefail
+        dnf install -y git findutils
+        rm -rf "$(workspaces.source.path)"/*
+        git clone "$(params.repo-url)" "$(workspaces.source.path)"
+        cd "$(workspaces.source.path)"
+        git checkout "$(params.revision)"
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: build-and-push
+  namespace: parasol-lab
+spec:
+  params:
+    - name: image-url
+      type: string
+    - name: image-tag
+      type: string
+  results:
+    - name: image-reference
+      type: string
+  workspaces:
+    - name: source
+  steps:
+    - name: build
+      image: registry.redhat.io/rhel9/buildah:latest
+      securityContext:
+        privileged: true
+      script: |
+        set -euo pipefail
+        REGISTRY="image-registry.openshift-image-registry.svc:5000"
+        TOKEN="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"
+        buildah login -u serviceaccount -p "$TOKEN" --tls-verify=false "$REGISTRY"
+        cd "$(workspaces.source.path)"
+        buildah bud --tls-verify=false -t "$(params.image-url):$(params.image-tag)" .
+        buildah push --tls-verify=false "$(params.image-url):$(params.image-tag)"
+        printf "%s" "$(params.image-url):$(params.image-tag)" > "$(results.image-reference.path)"
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: update-gitops-branch
+  namespace: parasol-lab
+spec:
+  params:
+    - name: repo-url
+      type: string
+    - name: gitops-branch
+      type: string
+    - name: manifest-path
+      type: string
+    - name: image-tag
+      type: string
+    - name: image-reference
+      type: string
+    - name: git-user-name
+      type: string
+      default: parasol-bot
+    - name: git-user-email
+      type: string
+      default: parasol-bot@example.com
+  steps:
+    - name: update
+      image: registry.redhat.io/ubi9/ubi:latest
+      env:
+        - name: GITLAB_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: gitlab-ci-auth
+              key: username
+        - name: GITLAB_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: gitlab-ci-auth
+              key: token
+      script: |
+        set -euo pipefail
+        dnf install -y git
+        TMP_DIR="$(mktemp -d)"
+        AUTHED_URL="$(params.repo-url)"
+        AUTHED_URL="${AUTHED_URL/https:\/\//https:\/\/${GITLAB_USERNAME}:${GITLAB_TOKEN}@}"
+        git clone "$AUTHED_URL" "$TMP_DIR/repo"
+        cd "$TMP_DIR/repo"
+        git checkout "$(params.gitops-branch)" || git checkout -b "$(params.gitops-branch)"
+        sed -i "s|newTag: .*|newTag: $(params.image-tag)|" "$(params.manifest-path)"
+        git config user.name "$(params.git-user-name)"
+        git config user.email "$(params.git-user-email)"
+        git add "$(params.manifest-path)"
+        git commit -m "chore: promote image $(params.image-reference)" || exit 0
+        git push origin "$(params.gitops-branch)"
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: parasol-ci-to-gitops
+  namespace: parasol-lab
+spec:
+  params:
+    - name: repo-url
+      type: string
+    - name: revision
+      type: string
+    - name: image-url
+      type: string
+      default: image-registry.openshift-image-registry.svc:5000/parasol-lab/parasol-app
+    - name: image-tag
+      type: string
+    - name: gitops-branch
+      type: string
+      default: gitops-lab
+    - name: manifest-path
+      type: string
+      default: openshift/gitops/envs/lab/kustomization.yaml
+  workspaces:
+    - name: source
+  tasks:
+    - name: clone
+      taskRef:
+        name: clone-source
+      params:
+        - name: repo-url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: source
+          workspace: source
+    - name: build
+      runAfter:
+        - clone
+      taskRef:
+        name: build-and-push
+      params:
+        - name: image-url
+          value: $(params.image-url)
+        - name: image-tag
+          value: $(params.image-tag)
+      workspaces:
+        - name: source
+          workspace: source
+    - name: commit-gitops
+      runAfter:
+        - build
+      taskRef:
+        name: update-gitops-branch
+      params:
+        - name: repo-url
+          value: $(params.repo-url)
+        - name: gitops-branch
+          value: $(params.gitops-branch)
+        - name: manifest-path
+          value: $(params.manifest-path)
+        - name: image-tag
+          value: $(params.image-tag)
+        - name: image-reference
+          value: $(tasks.build.results.image-reference)
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: parasol-gitlab-push-binding
+  namespace: parasol-lab
+spec:
+  params:
+    - name: repo-url
+      value: $(body.project.git_http_url)
+    - name: revision
+      value: $(body.checkout_sha)
+    - name: image-tag
+      value: $(body.checkout_sha)
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: parasol-ci-to-gitops-template
+  namespace: parasol-lab
+spec:
+  params:
+    - name: repo-url
+    - name: revision
+    - name: image-tag
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata:
+        generateName: parasol-ci-to-gitops-
+      spec:
+        serviceAccountName: parasol-pipeline
+        pipelineRef:
+          name: parasol-ci-to-gitops
+        params:
+          - name: repo-url
+            value: $(tt.params.repo-url)
+          - name: revision
+            value: $(tt.params.revision)
+          - name: image-tag
+            value: $(tt.params.image-tag)
+        workspaces:
+          - name: source
+            volumeClaimTemplate:
+              spec:
+                accessModes:
+                  - ReadWriteOnce
+                resources:
+                  requests:
+                    storage: 2Gi
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: parasol-gitlab-listener
+  namespace: parasol-lab
+spec:
+  serviceAccountName: parasol-pipeline
+  triggers:
+    - name: on-dev-push
+      interceptors:
+        - ref:
+            name: gitlab
+          params:
+            - name: secretRef
+              value:
+                secretName: gitlab-webhook-secret
+                secretKey: secretToken
+            - name: eventTypes
+              value:
+                - Push Hook
+        - ref:
+            name: cel
+          params:
+            - name: filter
+              value: body.ref == 'refs/heads/dev'
+      bindings:
+        - ref: parasol-gitlab-push-binding
+      template:
+        ref: parasol-ci-to-gitops-template
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: parasol-gitlab-listener
+  namespace: parasol-lab
+spec:
+  to:
+    kind: Service
+    name: el-parasol-gitlab-listener
+  port:
+    targetPort: http-listener

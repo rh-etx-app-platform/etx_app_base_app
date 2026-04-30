@@ -1,0 +1,29 @@
+apiVersion: project.openshift.io/v1
+kind: Project
+metadata:
+  name: parasol-cicd
+---
+apiVersion: argoproj.io/v1beta1
+kind: ArgoCD
+metadata:
+  name: parasol-gitops
+  namespace: parasol-cicd
+spec:
+  server:
+    route:
+      enabled: true
+  controller:
+    resources:
+      requests:
+        cpu: 125m
+        memory: 256Mi
+  repo:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 192Mi
+  redis:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi

@@ -1,0 +1,107 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: clone-source
+  namespace: parasol-lab
+spec:
+  params:
+    - name: repo-url
+      type: string
+    - name: revision
+      type: string
+  workspaces:
+    - name: source
+  steps:
+    - name: clone
+      image: registry.redhat.io/ubi9/ubi:latest
+      script: |
+        set -euo pipefail
+        dnf install -y git findutils
+        rm -rf "$(workspaces.source.path)"/*
+        git clone "$(params.repo-url)" "$(workspaces.source.path)"
+        cd "$(workspaces.source.path)"
+        git checkout "$(params.revision)"
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: build-and-push
+  namespace: parasol-lab
+spec:
+  params:
+    - name: image-url
+      type: string
+    - name: image-tag
+      type: string
+  results:
+    - name: image-reference
+      type: string
+  workspaces:
+    - name: source
+  steps:
+    - name: build
+      image: registry.redhat.io/rhel9/buildah:latest
+      securityContext:
+        privileged: true
+      script: |
+        set -euo pipefail
+        REGISTRY="image-registry.openshift-image-registry.svc:5000"
+        TOKEN="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"
+        buildah login -u serviceaccount -p "$TOKEN" --tls-verify=false "$REGISTRY"
+        cd "$(workspaces.source.path)"
+        buildah bud --tls-verify=false -t "$(params.image-url):$(params.image-tag)" .
+        buildah push --tls-verify=false "$(params.image-url):$(params.image-tag)"
+        printf "%s" "$(params.image-url):$(params.image-tag)" > "$(results.image-reference.path)"
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: update-gitops-branch
+  namespace: parasol-lab
+spec:
+  params:
+    - name: repo-url
+      type: string
+    - name: gitops-branch
+      type: string
+    - name: manifest-path
+      type: string
+    - name: image-tag
+      type: string
+    - name: image-reference
+      type: string
+    - name: git-user-name
+      type: string
+      default: parasol-bot
+    - name: git-user-email
+      type: string
+      default: parasol-bot@example.com
+  steps:
+    - name: update
+      image: registry.redhat.io/ubi9/ubi:latest
+      env:
+        - name: GITLAB_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: gitlab-ci-auth
+              key: username
+        - name: GITLAB_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: gitlab-ci-auth
+              key: token
+      script: |
+        set -euo pipefail
+        dnf install -y git
+        TMP_DIR="$(mktemp -d)"
+        AUTHED_URL="$(params.repo-url)"
+        AUTHED_URL="${AUTHED_URL/https:\/\//https:\/\/${GITLAB_USERNAME}:${GITLAB_TOKEN}@}"
+        git clone "$AUTHED_URL" "$TMP_DIR/repo"
+        cd "$TMP_DIR/repo"
+        git checkout "$(params.gitops-branch)" || git checkout -b "$(params.gitops-branch)"
+        sed -i "s|newTag: .*|newTag: $(params.image-tag)|" "$(params.manifest-path)"
+        git config user.name "$(params.git-user-name)"
+        git config user.email "$(params.git-user-email)"
+        git add "$(params.manifest-path)"
+        git commit -m "chore: promote image $(params.image-reference)" || exit 0
+        git push origin "$(params.gitops-branch)"

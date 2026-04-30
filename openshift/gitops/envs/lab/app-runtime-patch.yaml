@@ -1,0 +1,11 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: parasol-app
+  namespace: parasol-lab
+spec:
+  template:
+    spec:
+      containers:
+        - name: parasol-app
+          imagePullPolicy: Always

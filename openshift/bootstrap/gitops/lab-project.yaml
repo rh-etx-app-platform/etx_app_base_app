@@ -1,0 +1,16 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: parasol-lab
+  namespace: parasol-cicd
+spec:
+  sourceRepos:
+    - '*'
+  destinations:
+    - namespace: parasol-lab
+      server: https://kubernetes.default.svc
+    - namespace: parasol-cicd
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: '*'
+      kind: '*'

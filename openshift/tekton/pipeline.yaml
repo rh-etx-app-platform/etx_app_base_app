@@ -1,0 +1,65 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: parasol-ci-to-gitops
+  namespace: parasol-lab
+spec:
+  params:
+    - name: repo-url
+      type: string
+    - name: revision
+      type: string
+    - name: image-url
+      type: string
+      default: image-registry.openshift-image-registry.svc:5000/parasol-lab/parasol-app
+    - name: image-tag
+      type: string
+    - name: gitops-branch
+      type: string
+      default: gitops-lab
+    - name: manifest-path
+      type: string
+      default: openshift/gitops/envs/lab/kustomization.yaml
+  workspaces:
+    - name: source
+  tasks:
+    - name: clone
+      taskRef:
+        name: clone-source
+      params:
+        - name: repo-url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: source
+          workspace: source
+    - name: build
+      runAfter:
+        - clone
+      taskRef:
+        name: build-and-push
+      params:
+        - name: image-url
+          value: $(params.image-url)
+        - name: image-tag
+          value: $(params.image-tag)
+      workspaces:
+        - name: source
+          workspace: source
+    - name: commit-gitops
+      runAfter:
+        - build
+      taskRef:
+        name: update-gitops-branch
+      params:
+        - name: repo-url
+          value: $(params.repo-url)
+        - name: gitops-branch
+          value: $(params.gitops-branch)
+        - name: manifest-path
+          value: $(params.manifest-path)
+        - name: image-tag
+          value: $(params.image-tag)
+        - name: image-reference
+          value: $(tasks.build.results.image-reference)

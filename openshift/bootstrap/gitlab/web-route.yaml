@@ -1,0 +1,12 @@
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: gitlab-web
+  namespace: gitlab-system
+spec:
+  host: gitlab.apps.cluster-9mhdp.dynamic.redhatworkshops.io
+  to:
+    kind: Service
+    name: gitlab-webservice-default
+  port:
+    targetPort: 8181

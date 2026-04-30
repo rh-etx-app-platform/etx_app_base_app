@@ -1,0 +1,38 @@
+apiVersion: apps.gitlab.com/v1beta1
+kind: GitLab
+metadata:
+  name: gitlab
+  namespace: gitlab-system
+spec:
+  chart:
+    version: "9.10.1"
+    values:
+      installCertmanager: false
+      global:
+        edition: ce
+        hosts:
+          domain: apps.cluster.example.com
+        ingress:
+          class: gitlab-nginx
+          configureCertmanager: false
+          tls:
+            enabled: false
+      certmanager:
+        install: false
+      gitlab:
+        webservice:
+          minReplicas: 1
+          maxReplicas: 1
+        sidekiq:
+          minReplicas: 1
+          maxReplicas: 1
+        gitlab-shell:
+          minReplicas: 1
+          maxReplicas: 1
+      nginx-ingress:
+        controller:
+          replicaCount: 1
+      registry:
+        hpa:
+          minReplicas: 1
+          maxReplicas: 1
