@@ -1,3 +1,22 @@
+# Parasol Application
+
+Demo application for Red Hat Application Platform workshops.
+
+## Configuration
+
+This application connects to external PostgreSQL and Kafka services deployed in the OpenShift cluster.
+
+**Development mode** (DevSpaces):
+- PostgreSQL: `parasol-db.etx-app-dev.svc.cluster.local:5432`
+- Kafka: `parasol-kafka-kafka-bootstrap.etx-app-dev.svc.cluster.local:9092`
+- Environment variables injected by DevSpaces devfile
+
+**Production mode** (OpenShift deployment):
+- Uses Kubernetes secrets and ConfigMaps
+- Deployed via Argo CD GitOps workflow
+
+Dev Services (Testcontainers) are disabled - see `src/main/resources/application.properties` for details.
+
 ## Application Platform Alignment
 
 This repository is currently the temporary implementation reference for the standalone Application Platform MVP.
