@@ -1,0 +1,10 @@
+{
+  "recommendations": [
+    "Continue.continue",
+    "redhat.vscode-commons",
+    "redhat.vscode-yaml",
+    "redhat.java",
+    "redhat.mta-vscode-extension",
+    "redhat.vscode-openshift-connector"
+  ]
+}
